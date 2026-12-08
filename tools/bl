@@ -1,0 +1,7 @@
+#!/bin/sh
+# Run a Python script in headless Blender.   usage: tools/bl script.py [-- args...]
+# Uses $BLENDER, else `blender` on the PATH, else the macOS app.
+B=${BLENDER:-$(command -v blender)}
+[ -z "$B" ] && [ -x /Applications/Blender.app/Contents/MacOS/Blender ] && B=/Applications/Blender.app/Contents/MacOS/Blender
+[ -z "$B" ] && { echo "tools/bl: Blender not found; set BLENDER to its executable" >&2; exit 1; }
+exec "$B" -b --python-exit-code 1 --python "$@"

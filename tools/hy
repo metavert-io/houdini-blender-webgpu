@@ -1,0 +1,11 @@
+#!/bin/sh
+# Run a Python script in headless Houdini (hython).   usage: tools/hy script.py [args...]
+# Finds Houdini from $HFS (set by Houdini's own shell), else $HOUDINI_RESOURCES, else the newest install in the
+# usual places (macOS: /Applications/Houdini, Linux: /opt/hfs*).
+if ! command -v hython >/dev/null 2>&1; then
+  R=${HFS:-$HOUDINI_RESOURCES}
+  [ -z "$R" ] && R=$(ls -d /Applications/Houdini/Houdini*/Frameworks/Houdini.framework/Versions/Current/Resources /opt/hfs* 2>/dev/null | sort -V | tail -1)
+  [ -z "$R" ] && { echo "tools/hy: Houdini not found; set HOUDINI_RESOURCES to the folder that holds houdini_setup" >&2; exit 1; }
+  here=$PWD; cd "$R" && . ./houdini_setup >/dev/null 2>&1; cd "$here"
+fi
+exec hython "$@"
