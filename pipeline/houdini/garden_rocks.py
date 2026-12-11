@@ -187,7 +187,7 @@ p@orient = quaternion(polardecomp(m));
             hou.setFrame(f); gq = solver.geometry()
             if f == 1: P0 = P(gq).copy()
             if f in (1, 20, 40, FRAMES): log('   settling: frame %d, mean drop %.3f m, errors %s' % (f, float((P0[:, 1] - P(gq)[:, 1]).mean()) / SIM, solver.errors()))
-        gp = cook(out_peb, 'pebbles at rest')
+        gp = cook(out_peb, 'pebbles at rest').freeze()                 # a copy: the node's own geometry goes back to the lifted pebbles when the frame is reset below
         # the same pebbles as real geometry, and the stones, for the stream stage (its water is solved over them)
         at_rest = node('copytopoints::2.0', 'pebbles_as_geometry', [shape_id, node('add', 'rest_points', rest, keep=1)], useidattrib=1, idattrib='variant')
         cook(at_rest, 'pebble geometry').saveToFile(cache_path('pebbles_rest.bgeo.sc'))
