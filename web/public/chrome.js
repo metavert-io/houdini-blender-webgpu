@@ -42,6 +42,14 @@
       blender: 'The standing figure is built by script from a skeleton, then smoothed into one surface.',
       browser: 'Each simulated point carries eight grains, about a million in all, lit and shadowed live.',
       tryit: 'Drag through the figure or the pile to knock grains loose; they drift back. The slider scrubs the whole cycle. Drag empty space to orbit.'
+    },
+    garden: {
+      title: 'Japanese garden', bytes: 26605303, collapsed: true,       // the view is the point: the explainer starts folded
+      what: 'A pond garden to walk around in, in any season and at any hour: maples, a cherry, a cloud-pruned pine, bamboo, moss, stones, a waterfall and its stream, koi and birds.',
+      houdini: 'Every tree is grown branch by branch toward the light, stones are chipped from round blanks, and the pebbles are dropped and left to settle. Then the stream is solved: water is let run from the spring over those very stones until it finds its own depth, speed and white water, and the waterfall is the curve gravity draws from the lip. Each fern, grass tuft and fallen leaf is placed by rule; the cedar wood and hills beyond the fence are Houdini too.',
+      blender: 'Leaves, needles, fronds, blossom and bare winter twigs are modelled and photographed into texture atlases; bark, moss and gravel are baked as seamless tiles; the lantern, bridge, veranda, koi, birds and dragonflies are built by script; soft shade is baked in Cycles.',
+      browser: 'Wind moves every branch and leaf, sunlight shines through the leaves and falls in shafts, the pond is a live ripple simulation with a mirror reflection, the stream carries its ripples and foam along the solved current, and the seasons, weather and hour are yours to change.',
+      tryit: 'Drag to look around; walk with W A S D or the arrow keys, or double-click the ground. Click the pond to feed the koi. Pick a time of day and a season, and let it rain. Press H to clear the screen.'
     }
   };
   var cfg = DEMOS[demo];
@@ -80,7 +88,7 @@
   var card = el('<details id="hb-card" class="hb"><summary>About this demo</summary><div class="in"><p>' + cfg.what + '</p><dl>' +
     '<dt>Houdini</dt><dd>' + cfg.houdini + '</dd><dt>Blender</dt><dd>' + cfg.blender + '</dd><dt>Browser</dt><dd>' + cfg.browser + '</dd>' +
     '<dt>Try</dt><dd>' + cfg.tryit + '</dd></dl></div></details>');
-  if (innerWidth > 760) card.open = true;
+  if (innerWidth > 760 && !cfg.collapsed) card.open = true;
   card.style.display = 'none';   // shown once the scene is up
   document.body.append(load, crumb, card);
   var fill = load.querySelector('#hb-fill'), msg = load.querySelector('#hb-msg');
@@ -89,7 +97,7 @@
   function fail(text) {
     if (done || failed) return; failed = true;
     fill.parentNode.style.display = 'none';
-    msg.innerHTML = text + '<br><br><a href="' + INDEX + '" style="text-decoration:underline">Back to all five demos</a>';
+    msg.innerHTML = text + '<br><br><a href="' + INDEX + '" style="text-decoration:underline">Back to all the demos</a>';
   }
   if (!navigator.gpu) {
     fail('This demo needs WebGPU, which this browser doesn\'t have. It runs in current Chrome and Edge, and in Safari 26 or later.');
