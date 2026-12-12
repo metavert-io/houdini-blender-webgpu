@@ -17,7 +17,8 @@ fly off when you walk up. The five simulations that came before it are in the se
 
 https://github.com/user-attachments/assets/d302e08d-50ca-4ac7-a72e-67a2797cd97f
 
-Both films were captured frame by frame from the running pages.
+Both films were captured frame by frame from the running pages. What the garden lets you do is listed
+[below](#what-you-can-do-in-it).
 
 | | Demo | Houdini | Blender | Browser |
 |---|---|---|---|---|
@@ -56,6 +57,27 @@ stones, a waterfall and its stream, koi, a grey heron and a few small birds. You
 double-click the ground), feed the koi, shake a branch, throw a pebble, take a camera tour, and change the season,
 the weather and the hour. It is built the same way as the
 simulations, with nothing made by hand and nothing downloaded, but each of the three steps has more parts.
+
+### What you can do in it
+
+- **Walk through it** with W A S D or the arrow keys, or double-click the ground to go there. You meet the real
+  shapes of the stones, trunks, bamboo, shrubs, lantern and fence, and step up onto the stepping stones and the
+  bridge.
+- **Change the season, the hour and the weather.** Blossom, summer green, autumn colour or bare branches under
+  snow; any time from dawn to moonlight, when the lantern comes on and fireflies rise; wind, rain, and falling
+  petals, leaves or snow.
+- **Feed the koi** by clicking the pond. The nine fish cannot pass through each other, the stones or the pebbles.
+- **Throw a pebble** with T. It bounces off whatever it hits, raises a splash and scatters the fish.
+- **Click things.** A bough shakes and drops its leaves, petals or snow; the glass wind bell rings; the bamboo deer
+  scarer tips; a bird flies off.
+- **Watch the heron and the songbirds.** The heron wades the far shallows, placing each foot on the pond's bed,
+  stalks and strikes, watches you from 6 m and leaves at 3 m. Sparrows and white-eyes perch, drink, hop and peck,
+  and turn their heads to watch you.
+- **Take the tour**, a camera path round the whole garden, or record a path of your own: K adds the view you have,
+  P plays it, and the address bar then holds it to share.
+- **Clear the screen** with H, and bring the controls back the same way.
+
+### How it is built
 
 `pipeline/garden_layout.py` is the plan of the garden: the pond's outline, the stream's course, the hills, and
 where every tree, shrub and stone stands. Houdini and Blender both read it.
