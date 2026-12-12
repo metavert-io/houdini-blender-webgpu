@@ -49,7 +49,9 @@ export function makeUI(opts) {
     <label><span>Wind</span><input id="jg-wind" type="range" min="0" max="1.5" step="0.01"><span id="jg-wind-v"></span></label>
     <label><span id="jg-fall-name">Falling leaves</span><input id="jg-leaves" type="range" min="0" max="1" step="0.01"><span id="jg-leaves-v"></span></label>
     <div class="jg-chips" style="margin-top:8px"><button id="jg-rain" aria-pressed="false">Rain off</button><button id="jg-sound" aria-pressed="false">Sound off</button><button id="jg-drift" aria-pressed="true">Wandering gaze on</button></div>
-    <div id="jg-hint">Drag to look around. Walk with W A S D or the arrow keys (Shift to stride), scroll to step forward, or double-click the ground to go there. Click the pond to feed the koi; brush the plants to stir them. Press H to hide or show everything on screen.</div></div>`;
+    <h2>Things to do</h2>
+    <div class="jg-chips"><button id="jg-tour" aria-pressed="false">Take the tour</button><button id="jg-throw" aria-pressed="false">Throw pebbles off</button></div>
+    <div id="jg-hint">Drag to look around. Walk with W A S D or the arrow keys (Shift to stride), scroll to step forward, or double-click the ground to go there. Click the pond to feed the koi, a branch to shake it, the wind bell to ring it, the bamboo deer scarer to tip it. T throws a pebble where you point. Press H to hide or show everything on screen.<br>Your own camera path: K adds the view you have now, P plays the path, Backspace takes the last view off; the address bar then holds it to share.</div></div>`;
   // one button clears the screen (these controls, the title, the site's own labels); a quiet button in the corner, or H, brings it all back
   const show = document.createElement('button'); show.id = 'jg-show'; show.className = 'jg'; show.type = 'button'; show.textContent = 'Show controls';
   document.body.append(hud, panel, show);
@@ -80,5 +82,11 @@ export function makeUI(opts) {
   toggle('jg-rain', 'Rain on', 'Rain off', opts.onRain, opts.rain);
   if (opts.sound === false) $('jg-sound').remove(); else toggle('jg-sound', 'Sound on', 'Sound off', opts.onSound);
   toggle('jg-drift', 'Wandering gaze on', 'Wandering gaze off', opts.onDrift, true);
-  return { hud, panel, setHidden, showHour(h) { hour.value = h; $('jg-hour-v').textContent = hourLabel(h); }, markSeason };
+  const tourB = toggle('jg-tour', 'Stop the tour', 'Take the tour', v => opts.onTour?.(v));
+  toggle('jg-throw', 'Throw pebbles on', 'Throw pebbles off', v => opts.onThrow?.(v));
+  // a line of text that comes and goes at the foot of the screen (what a key just did)
+  const note = document.createElement('div'); note.id = 'jg-note'; note.className = 'jg'; note.style.cssText = 'position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:12;padding:7px 14px;border-radius:999px;background:rgba(10,16,12,.74);color:#eef3ee;font:13px/1.3 system-ui,sans-serif;opacity:0;transition:opacity .35s;pointer-events:none';
+  document.body.append(note); let noteTimer = 0;
+  const say = text => { note.textContent = text; note.style.opacity = 1; clearTimeout(noteTimer); noteTimer = setTimeout(() => { note.style.opacity = 0; }, 2600); };
+  return { hud, panel, setHidden, say, markTour(on) { tourB.setAttribute('aria-pressed', on); tourB.textContent = on ? 'Stop the tour' : 'Take the tour'; }, showHour(h) { hour.value = h; $('jg-hour-v').textContent = hourLabel(h); }, markSeason };
 }

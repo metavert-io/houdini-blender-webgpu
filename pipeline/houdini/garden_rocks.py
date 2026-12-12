@@ -44,13 +44,26 @@ vector S = v@S;
 vector c = v@place;
 float ground = volumesample(1, "height", set(c.x, 0, c.z));
 float cy = kind == 1 ? ground + S.y * 0.5 : (kind == 2 ? ground + S.y * 0.18 : (kind == 3 ? ground + ch("step_height") - 0.28 * S.y : ground + S.y * 0.3));
+float cy0 = cy;
 if (ground < -0.05 && kind != 3) cy = max(cy, -0.22 * S.y);            // stones standing in the pond keep their heads above water
+float lift = cy - cy0;                                                 // ...and still stand on its bed: see the foot below
 matrix3 r = ident(); rotate(r, radians(f@yaw), {0, 1, 0});
 // a small lean for the natural stones; stepping stones stay level
 if (kind < 2) { vector ax = normalize(set(rand(i@seed + 0.5) - 0.5, 0, rand(i@seed + 1.5) - 0.5)); rotate(r, radians(lerp(-9.0, 9.0, rand(i@seed + 2.5))), ax); }
 vector local = @P * S;
-@P = local * r + set(c.x, cy, c.z);
-f@rockh = local.y / S.y;                         // -1..1 up the stone, for moss and the waterline'''
+f@rockh = local.y / S.y;                         // -1..1 up the stone, for moss and the waterline
+if (lift > 0.0 && local.y < 0.0) {               // a stone raised to show above the water: its lower half is drawn down to the bed it stands on, widening like a foot
+    float t = clamp(-local.y / S.y, 0.0, 1.0);
+    local.y -= lift * smooth(0.0, 0.7, t);
+    float spread = 1.0 + 0.2 * smooth(0.0, 1.0, t) * min(1.0, lift / S.y);
+    local.x *= spread; local.z *= spread;
+}
+if (local.y < 0.0) {                             // a set stone is widest at or below the ground: under its middle the sides go straight down instead of curving back in,
+    float t = clamp(-local.y / S.y, 0.0, 1.0);   // so no edge overhangs a dark gap (the blank is a ball: its outline at depth t is sqrt(1 - t*t) of the middle's)
+    float out = lerp(1.0, 1.0 / max(sqrt(max(1.0 - t * t, 0.0)), 0.45), 0.9) * (1.0 + 0.05 * t);
+    local.x *= out; local.z *= out;
+}
+@P = local * r + set(c.x, cy, c.z);'''
 
 STEPS = '''// stepping stones along the path, staggered left and right (chidori), none in the water
 vector t = normalize(point(0, "P", min(@ptnum + 1, npoints(0) - 1)) - point(0, "P", max(@ptnum - 1, 0)));
@@ -99,7 +112,28 @@ def build():
     lump = wrangle(node, 'lump', chip, LUMP, lump=0.34, strata=0.035, strata_freq=14.0)
     weather = node('smooth::2.0', 'weather', lump, strength=1.6, filterquality=2)
     place0 = wrangle(node, 'set_in_ground', [weather, terrain], PLACE, step_height=0.085)
-    place = wrangle(node, 'set_exact_tops', place0, '''// a stone given a level in the plan is raised or sunk until its highest point is exactly there
+    seated = wrangle(node, 'seat_stones', [place0, terrain], '''// No stone may hang over the ground. For each stone: the lowest point it has in each of 16 directions, against the ground
+// there. If in some direction even that point is in the air, the stone is sunk until it is a finger deep in the ground all
+// round. (Stepping stones keep their height; stones in the pond were given feet in set_in_ground.)
+int n = npoints(0);
+float low[]; resize(low, 4096 * 16); for (int i = 0; i < 4096 * 16; i++) low[i] = 1e9;
+for (int i = 0; i < n; i++) {
+    int sd = point(0, "seed", i); vector p = point(0, "P", i); vector c = point(0, "place", i);
+    int s = int(floor((atan2(p.z - c.z, p.x - c.x) + M_PI) / (2.0 * M_PI) * 16.0)) % 16;
+    low[sd * 16 + s] = min(low[sd * 16 + s], p.y - volumesample(1, "height", p));
+}
+float drop[]; resize(drop, 4096);
+for (int sd = 0; sd < 4096; sd++) {
+    float g = -1e9;
+    for (int s = 0; s < 16; s++) { float v = low[sd * 16 + s]; if (v < 1e8) g = max(g, v); }
+    drop[sd] = g > -1e8 ? clamp(g + ch("bury"), 0.0, ch("most")) : 0.0;
+}
+for (int i = 0; i < n; i++) {
+    int sd = point(0, "seed", i); int kind = point(0, "kind", i);
+    if (drop[sd] <= 0.0 || kind == 3) continue;
+    vector p = point(0, "P", i); p.y -= drop[sd]; setpointattrib(0, "P", i, p);
+}''', cls='detail', bury=0.015, most=0.2)
+    place = wrangle(node, 'set_exact_tops', seated, '''// a stone given a level in the plan is raised or sunk until its highest point is exactly there
 float top[]; resize(top, 4096); for (int i = 0; i < 4096; i++) top[i] = -1e9;
 int n = npoints(0);
 for (int i = 0; i < n; i++) { float w = point(0, "want_top", i); if (w < -100) continue; int sd = point(0, "seed", i); vector p = point(0, "P", i); top[sd] = max(top[sd], p.y); }
@@ -118,13 +152,14 @@ f@moss = (i@kind == 3 || i@kind == 5) ? 0.0 : up * patch * smooth(-0.6, 0.2, f@r
     NV = 8
     vplan = points_node(node, 'pebble_shapes_plan', [(i * 0.3, 0, 0, 1.0, 1.0, 0, 4, 900 + i) for i in range(NV)], ['size', 'squash', 'yaw', 'kind_f', 'seed_f'])
     vplan_i = wrangle(node, 'pebble_plan_types', vplan, 'i@kind = int(f@kind_f); i@seed = int(f@seed_f); v@place = @P; @P = 0;')
-    pblank = node('sphere', 'pebble_blank', type=1, freq=2)
+    pblank = node('sphere', 'pebble_blank', type=1, freq=4)
     pcopies = node('copytopoints::2.0', 'one_blank_per_shape', [pblank, vplan_i])
     pchip = wrangle(node, 'pebble_chip', pcopies, CHIP, cut_min=0.8, cut_max=0.97)
     plump = wrangle(node, 'pebble_lump', pchip, LUMP, lump=0.22, strata=0.0, strata_freq=1.0)
     pweather = node('smooth::2.0', 'pebble_water_worn', plump, strength=18, filterquality=2)
-    ptag = wrangle(node, 'pebble_shape_number', pweather, 'f@shape = i@seed - 900;')      # a float survives PolyReduce; the int seed does not
-    plean = node('polyreduce::2.0', 'pebble_fewer_polygons', ptag, percentage=60)
+    psize = node('xform', 'pebble_size', pweather, scale=0.72)      # a finer blank shrinks less when it is smoothed: bring the shapes back to the size the plan's scales were chosen for
+    ptag = wrangle(node, 'pebble_shape_number', psize, 'f@shape = i@seed - 900;')      # a float survives PolyReduce; the int seed does not
+    plean = node('polyreduce::2.0', 'pebble_fewer_polygons', ptag, percentage=28)
     out_shapes = node('null', 'OUT_pebble_shapes', node('normal', 'pebble_round_normals', plean, type=1))      # point normals: water-worn stones have no edges
     shapes, _ = mesh_arrays(node, 'pebble_shapes', out_shapes, point_attrs=('shape',), cusp=None)
     shapes['variant'] = np.rint(shapes['shape'])
@@ -175,10 +210,16 @@ if (volumesample(1, "beach", c) < 0.02 && volumesample(1, "stream", c) > 1.6) re
     for k, v in (('collision_bullet_georep', 'concave'), ('collision_friction', 1.2), ('collision_bounce', 0.02), ('friction', 0.9), ('bounce', 0.03),
                  ('collision_margin', 0.004), ('margin', 0.004)):
         if solver.parm(k) is not None: solver.parm(k).set(v)
+    shape_r = float(np.percentile(np.linalg.norm(shapes['P'], axis=1), 90))          # how far a pebble shape reaches from its own centre
     rest = wrangle(node, 'rest_pose', solver, '''// where each pebble came to rest: position and rotation (its scale is its own)
 matrix3 m = primintrinsic(0, "transform", @ptnum);
 p@orient = quaternion(polardecomp(m));
-@P /= ch("sim_scale"); v@scale = v@size3;''', sim_scale=SIM)
+@P /= ch("sim_scale"); v@scale = v@size3;
+// a stream bed is not a table: silt and gravel pack round every stone. Each pebble is bedded a part of its own thickness
+// into whatever it came to rest on (half its height here = how far its rounded shape reaches along the vertical).
+vector up_local = qrotate(qinvert(p@orient), {0, 1, 0});
+f@half = length(up_local * v@scale) * ch("shape_radius");
+@P.y -= ch("bedded") * 2.0 * f@half;''', sim_scale=SIM, shape_radius=shape_r, bedded=0.3)
     out_peb = node('null', 'OUT_pebbles', rest)
     hou.setFps(24); hou.playbar.setFrameRange(1, FRAMES); hou.playbar.setPlaybackRange(1, FRAMES)
     P0 = None
@@ -231,5 +272,32 @@ p@orient = quaternion(polardecomp(m));
     write_pack('pebbles', dict(P=Pv.astype(np.float32), N=n8(shapes['N']), idx=idx.ravel().astype(np.uint32), inst=inst),
                dict(kind='instances', ranges=ranges, inst='x, y, z, quaternion xyzw, scale xyz, variant, tint, shore distance'))
     np.savez(cache_path('pebbles.npz'), P=Pv, N=shapes['N'], idx=idx, inst=inst, ranges=np.array(ranges))
+
+    # ---- where pebble meets ground: a map of the shade each pebble casts on the ground right around itself (the page
+    # multiplies it into the ground's colour and ambient light, so a pebble looks pressed into the bed, not laid on a picture of it)
+    CELL, PAD = 0.0125, 0.3
+    qx, qy, qz, qw = pattr(gp, 'orient', 4).T; sc = pattr(gp, 'scale', 3) * shape_r
+    rows_ = [np.stack([1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw)], 1),          # world x, y, z in terms of the pebble's own axes
+             np.stack([2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)], 1),
+             np.stack([2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)], 1)]
+    hx, hy, hz = [np.sqrt(((r * sc) ** 2).sum(1)) for r in rows_]         # half extents of each pebble along the world axes
+    Hh = np.load(cache_path('terrain.npz'))['height']; NH = Hh.shape[0]; cellh = L.SIZE / NH
+    gi = np.clip(((pp[:, 2] + L.SIZE / 2) / cellh - 0.5).round().astype(int), 0, NH - 1); gj = np.clip(((pp[:, 0] + L.SIZE / 2) / cellh - 0.5).round().astype(int), 0, NH - 1)
+    gap = (pp[:, 1] - hy) - Hh[gi, gj]                                     # a pebble lying on other pebbles is further from the ground and shades it less
+    cx0, cz0 = float(pp[:, 0].min() - PAD), float(pp[:, 2].min() - PAD)
+    cw, chh = int(np.ceil((pp[:, 0].max() + PAD - cx0) / CELL)), int(np.ceil((pp[:, 2].max() + PAD - cz0) / CELL))
+    lit = np.ones((chh, cw), np.float32)
+    for k in range(n):
+        strength = float(np.clip(1.0 - gap[k] / 0.05, 0.0, 1.0))
+        if strength <= 0: continue
+        rx, rz = hx[k] * 1.8 + CELL, hz[k] * 1.8 + CELL
+        j0, j1 = max(int((pp[k, 0] - rx - cx0) / CELL), 0), min(int((pp[k, 0] + rx - cx0) / CELL) + 2, cw)
+        i0, i1 = max(int((pp[k, 2] - rz - cz0) / CELL), 0), min(int((pp[k, 2] + rz - cz0) / CELL) + 2, chh)
+        xs = cx0 + (np.arange(j0, j1) + 0.5) * CELL - pp[k, 0]; zs = cz0 + (np.arange(i0, i1) + 0.5) * CELL - pp[k, 2]
+        d = np.sqrt((xs[None, :] / hx[k]) ** 2 + (zs[:, None] / hz[k]) ** 2)                  # 1 at the pebble's outline
+        lit[i0:i1, j0:j1] *= 1.0 - 0.8 * strength * np.clip((1.75 - d) / 0.75, 0.0, 1.0) ** 1.5     # full under it, fading to nothing three quarters of a radius out
+    ((1.0 - lit) * 255 + 0.5).astype(np.uint8).tofile(os.path.join(OUT, 'contact.bin'))
+    manifest('contact', dict(file='contact.bin', x0=cx0, z0=cz0, w=cw, h=chh, cell=CELL, note='r8: shade on the ground at the foot of each pebble (0 none, 1 full)'))
+    log('   contact shade map %d x %d (%.1f MB), shaded ground %.1f%%; pebbles bedded %.0f%% of their thickness' % (cw, chh, cw * chh / 2 ** 20, 100 * float((lit < 0.9).mean()), 30))
     log('   stones: %d verts %d tris (%d standing, %d stepping); pebble shapes %d tris; %d pebbles (%s)'
         % (len(rocks['P']), len(rocks['idx']), len(L.ROCKS), len(steps_xyz), len(idx), n, 'settled by Bullet' if settled else 'laid, not simulated'))

@@ -44,12 +44,12 @@
       tryit: 'Drag through the figure or the pile to knock grains loose; they drift back. The slider scrubs the whole cycle. Drag empty space to orbit.'
     },
     garden: {
-      title: 'Japanese garden', bytes: 26605303, collapsed: true,       // the view is the point: the explainer starts folded
-      what: 'A pond garden to walk around in, in any season and at any hour: maples, a cherry, a cloud-pruned pine, bamboo, moss, stones, a waterfall and its stream, koi and birds.',
+      title: 'Japanese garden', bytes: 28398297, collapsed: true,       // the view is the point: the explainer starts folded
+      what: 'A pond garden to walk around in, in any season and at any hour: maples, a cherry, a cloud-pruned pine, bamboo, moss, stones, a waterfall and its stream, koi, small birds and a heron.',
       houdini: 'Every tree is grown branch by branch toward the light, stones are chipped from round blanks, and the pebbles are dropped and left to settle. Then the stream is solved: water is let run from the spring over those very stones until it finds its own depth, speed and white water, and the waterfall is the curve gravity draws from the lip. Each fern, grass tuft and fallen leaf is placed by rule; the cedar wood and hills beyond the fence are Houdini too.',
       blender: 'Leaves, needles, fronds, blossom and bare winter twigs are modelled and photographed into texture atlases; bark, moss and gravel are baked as seamless tiles; the lantern, bridge, veranda, koi, birds and dragonflies are built by script; soft shade is baked in Cycles.',
-      browser: 'Wind moves every branch and leaf, sunlight shines through the leaves and falls in shafts, the pond is a live ripple simulation with a mirror reflection, the stream carries its ripples and foam along the solved current, and the seasons, weather and hour are yours to change.',
-      tryit: 'Drag to look around; walk with W A S D or the arrow keys, or double-click the ground. Click the pond to feed the koi. Pick a time of day and a season, and let it rain. Press H to clear the screen.'
+      browser: 'Wind moves every branch and leaf, sunlight shines through the leaves and falls in shafts, the pond is a live ripple simulation with a mirror reflection, the stream carries its ripples and foam along the solved current, and the seasons, weather and hour are yours to change. You walk against the real shapes of the stones and trunks, every click is a ray tested against that same geometry, the birds and the heron place each foot by inverse kinematics, and the tour moves the camera along a spline.',
+      tryit: 'Drag to look around; walk with W A S D or the arrow keys, or double-click the ground. Click the pond to feed the koi, a branch to shake it, the wind bell to ring it. Press T to throw a pebble. Take the tour, pick a time of day and a season, and let it rain. Press H to clear the screen.'
     }
   };
   var cfg = DEMOS[demo];

@@ -1,10 +1,13 @@
 // Japanese garden — how you move: you stand in the garden and look around from where you are.
 // Drag to look, scroll (or pinch) to step forward and back, W A S D / arrow keys to walk (Shift to stride),
 // double-click the ground to walk there. Eyes stay a set height above whatever you stand on; water, the fence and the
-// veranda's edge are respected (the bridge and the deck count as ground).
+// veranda's edge are respected (the bridge and the deck count as ground). With a collider (collide.js) the walker is an
+// upright capsule against the garden's real triangles: it steps up onto anything knee-high or lower (stepping stones,
+// flat stones, low boulders) and slides round everything taller (stones, trunks, bamboo, shrubs, lantern, basin, posts).
 import * as THREE from 'three/webgpu';
 
-export function makeWalker(camera, dom, { heightAt, shoreAt, layout, waterY, stones = [], onInput = () => {} }) {
+export function makeWalker(camera, dom, { heightAt, shoreAt, layout, waterY, stones = [], collider = null, onInput = () => {} }) {
+  const STEP = 0.34, BODY = 0.2, push = { x: 0, z: 0, n: 0, name: '' };      // the highest step you take up; the walker's radius
   const G = layout.garden, V = layout.veranda, B = layout.bridge;
   const pos = camera.position.clone(); let yaw = 0, pitch = 0, yawT = 0, pitchT = 0, eye = 1.55, eyeT = 1.55, free = false;
   const keys = new Set(); let glide = null, walkTo = null, drift = false, idleSince = performance.now(), driftPhase = 0;
@@ -16,7 +19,11 @@ export function makeWalker(camera, dom, { heightAt, shoreAt, layout, waterY, sto
     const t = Math.min(1.06, Math.max(-0.06, ((x - ax) * ex + (z - az) * ez) / L2));
     return Math.hypot(x - ax - ex * t, z - az - ez * t) < 0.5;
   };
-  const groundAt = (x, z) => onDeck(x, z) ? deckY : onBridge(x, z) ? Math.max(B.top, heightAt(x, z)) : Math.max(heightAt(x, z), waterY);
+  const baseAt = (x, z) => onDeck(x, z) ? deckY : onBridge(x, z) ? Math.max(B.top, heightAt(x, z)) : Math.max(heightAt(x, z), waterY);
+  // what you would stand on: the ground, or the top of something solid no more than a step above it (a ray down from knee
+  // height: inside a taller stone it finds nothing above the ground, and the body below keeps you out of that stone)
+  const groundAt = (x, z) => { const g = baseAt(x, z); if (!collider?.ready || onDeck(x, z) || onBridge(x, z)) return g; const s = collider.down(x, z, g + STEP, g - 0.05); return s > g ? s : g; };
+  const body = (x, z) => { const g = groundAt(x, z); collider.capsule(x, g + 0.12, g + 1.62, z, BODY, push, g + STEP, g + 0.06); return Math.hypot(push.x, push.z); };      // how far the body is into something solid there
   const canStand = (x, z) => {
     if (x < G.xmin + 0.55 || x > G.xmax - 0.55 || z < G.zmin + 0.55 || z > V.z + V.depth - 0.4) return false;
     if (z > V.z && !(x > V.xmin + 0.3 && x < V.xmax - 0.3)) return false;
@@ -25,10 +32,15 @@ export function makeWalker(camera, dom, { heightAt, shoreAt, layout, waterY, sto
   // You walk round the standing stones and do not step off the rock face at the waterfall. (If you somehow stand where
   // you could not have walked, you may always walk out.)
   const solid = stones.filter(r => r.size && r.kind !== 'flat' && r.top - heightAt(r.x, r.z) > 0.3).map(r => ({ x: r.x, z: r.z, r: Math.max(0.16, r.size * (r.kind === 'tall' ? 0.3 : 0.4)) }));
-  const inStone = (x, z) => solid.some(r => (x - r.x) ** 2 + (z - r.z) ** 2 < r.r * r.r);
+  const inStone = (x, z) => collider?.ready ? body(x, z) > 0.012 : solid.some(r => (x - r.x) ** 2 + (z - r.z) ** 2 < r.r * r.r);      // before the collider is ready: the tall stones as discs
   const tooSteep = (x, z) => !onDeck(x, z) && !onBridge(x, z) && Math.hypot(heightAt(x + 0.18, z) - heightAt(x - 0.18, z), heightAt(x, z + 0.18) - heightAt(x, z - 0.18)) > 0.62;
   const canEnter = (x, z) => canStand(x, z) && (!inStone(x, z) || inStone(pos.x, pos.z)) && (!tooSteep(x, z) || tooSteep(pos.x, pos.z));
   const tryMove = (dx, dz) => {                                        // slide along whatever blocks the way
+    if (collider?.ready && !free) {                                    // the body is pushed out of what it touches, which turns a walk into a wall into a walk along it
+      let nx = pos.x + dx, nz = pos.z + dz;
+      for (let i = 0; i < 3 && body(nx, nz) > 0; i++) { nx += push.x * 1.02; nz += push.z * 1.02; }
+      if (Math.hypot(nx - pos.x, nz - pos.z) > 1e-5 && canEnter(nx, nz)) { pos.x = nx; pos.z = nz; return true; }
+    }
     if (canEnter(pos.x + dx, pos.z + dz)) { pos.x += dx; pos.z += dz; return true; }
     if (canEnter(pos.x + dx, pos.z)) { pos.x += dx; return true; }
     if (canEnter(pos.x, pos.z + dz)) { pos.z += dz; return true; }
@@ -100,6 +112,10 @@ export function makeWalker(camera, dom, { heightAt, shoreAt, layout, waterY, sto
     dir.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
     camera.lookAt(v3.copy(pos).add(dir));
   }
-  return { update, set, goTo, walkToward, canStand, groundAt, get position() { return pos; }, get moving() { return !!glide || !!walkTo || keys.size > 0; }, get speed() { return speed; },
+  return { update, set, goTo, walkToward, canStand, groundAt, baseAt, get position() { return pos; }, get yaw() { return yaw; }, get pitch() { return pitch; }, get free() { return free; },
+    /** Put the camera exactly here, looking exactly there, this frame (the tour drives it). */
+    pose(p, target) { pos.copy(p); [yaw, pitch] = aim(p, target); yawT = yaw; pitchT = pitch; glide = null; walkTo = null; free = true; },
+    /** Hand the camera back to walking from wherever it is: down to eye height if that is ground you can stand on. */
+    release() { free = !canStand(pos.x, pos.z); if (!free) { eye = Math.max(0.6, pos.y - groundAt(pos.x, pos.z)); eyeT = 1.55; } idleSince = performance.now(); }, get moving() { return !!glide || !!walkTo || keys.size > 0; }, get speed() { return speed; },
     setDrift(on) { drift = on; idleSince = performance.now(); }, lookTarget(out, dist = 4) { return out.copy(pos).addScaledVector(dir, dist); } };
 }

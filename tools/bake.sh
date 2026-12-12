@@ -12,7 +12,7 @@ for d in "$@"; do
     wind|destruction|growth|sand) tools/bl pipeline/blender/$d.py; tools/hy pipeline/houdini/$d.py ;;   # Houdini simulates Blender's model
     garden)   # Houdini grows the trees, settles the pebbles and solves the stream; Blender makes the textures, props and animals, then bakes shade over Houdini's geometry
       tools/hy pipeline/houdini/garden.py all
-      for s in atlas textures props life birds; do tools/bl pipeline/blender/garden_$s.py; done
+      for s in atlas textures props life birds heron; do tools/bl pipeline/blender/garden_$s.py; done
       tools/bl pipeline/blender/garden.py
       tools/bl pipeline/blender/garden_compress.py ;;
     *) echo "unknown demo: $d" >&2; exit 1 ;;

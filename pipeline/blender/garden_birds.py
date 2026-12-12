@@ -6,19 +6,28 @@
 # (x across, y up, z forward) and turned to Blender's only when the mesh is made. Custom attributes are not touched by
 # the glTF exporter, so the vector ones (_FOLD, _FOLDN) are stored in the page's axes as they stand.
 #
-# The mesh is in its FLIGHT pose: body level, wings spread, legs drawn up inside the belly feathers. The page's vertex
-# shader makes every other pose from these point attributes:
-#   _FOLD   vec3   offset to the other pose of this vertex: wings -> folded against the body; legs -> let down to stand
-#   _FOLDN  vec3   the normal in that other pose
+# The mesh is in its FLIGHT pose: body level, wings spread. The page's vertex shader makes every other pose from these
+# point attributes:
+#   _FOLD   vec3   wings: offset to the wing folded against the body. Legs: where the vertex is ON ITS BONE (see below)
+#   _FOLDN  vec3   wings: the normal when folded. Legs: the normal in the same bone space
 #   _WING   float  0 = not a wing; otherwise sign = side (+x / -x), size = how far out along the span (0.02 root .. 1 tip)
 #   _HEAD   float  0..1 = how much the vertex turns with the head (blends down the neck); 2 = the bill
 #   _TAIL   float  0 at the tail's root .. 1 at its tip
-#   _LEG    float  1 = legs and feet
+#   _LEG    float  0 = not a leg; otherwise sign = side, size = the part: 1 shin (knee -> ankle), 2 tarsus (ankle -> foot), 3 toes
 #   _FLUFF  float  how far the vertex moves out along its normal when the bird fluffs up (body feathers 1, head 0)
 #   _COLA   vec3   colour as a white-eye (linear RGB);  _COLB  vec3  colour as a tree sparrow
 # and the pivots it needs travel as custom properties of the object (glTF extras -> userData in three.js):
-#   hip, shoulder, neck, tail_base, bill_base, centre (xyz, page axes; shoulder is the +x one), and tail_length.
+#   hip, shoulder, neck, tail_base, bill_base, centre (xyz, page axes; shoulder is the +x one), tail_length, and for the
+#   legs: leg_root (the +x knee), leg_len (shin, tarsus), leg_pole, foot_h, stance (the +x foot at rest), tuck, tuck_n, tuck_r.
 # The origin is the point on the ground between the feet when the bird stands.
+#
+# Legs are not a stored pose: they are solved. Each leg is two bones from a knee hidden in the flank feathers (it turns
+# with the body) to the foot: the feathered shin runs down and back to the ankle, the bare tarsus down and forward to
+# the foot, and the ankle always bends backward (LEG_POLE). The page gives each foot a place to stand (a point, the
+# surface's normal there, which way the toes point, and how tightly the surface curves under them) and the shader bends
+# the leg to it. A shin or tarsus vertex stores (across, across, how far along the bone 0..1); a toe vertex stores its
+# place in the flat foot (x across, y above the sole, z forward), and the shader lays the foot on the surface or
+# wraps it round a twig. `leg_solve` / `leg_vertices` below are the same arithmetic as birds.js.
 #
 # Writes web/public/data/garden/birds.glb and blend/garden_birds.blend. With preview=<folder> it also renders posed
 # contact sheets there (both species; perched, flying, pecking, fluffed, landing) with the same pose maths as the page.
@@ -47,6 +56,15 @@ TAIL_BASE = (0.0, 0.0418, -0.029)
 TAIL_LEN = 0.041
 BILL_BASE = (0.0, 0.0465, 0.0476)
 CENTRE = (0.0, 0.040, 0.0)            # the body rolls about this
+LEG_ROOT = (0.0072, 0.0330, -0.0035)  # the +x knee: inside the flank feathers, turning with the body
+LEG_LEN = (0.0145, 0.0160)            # shin (knee -> ankle), tarsus (ankle -> foot joint)
+LEG_POLE = (0.0, 0.2, -1.0)           # the way the ankle bends: backward
+FOOT_H = 0.0009                       # the foot joint stands this far off what the sole rests on
+STANCE = (0.0082, 0.0, 0.0010)        # where the +x foot stands at rest
+TUCK = (0.0075, 0.0205, 0.0015)       # in the air: the +x foot joint drawn up under the belly (body space) ...
+TUCK_N = (0.0, 0.94, 0.35)            # ... the way its sole's normal points ...
+TUCK_R = 0.0035                       # ... and the toes curled as round a twig of this radius
+FLAT = 1000.0                         # "radius" of flat ground
 
 # ---------------------------------------------------------------- the body: rings along the spine, bill end first
 #        z        yc      rx      r up    r down
@@ -288,24 +306,84 @@ for skin in (1, -1):
         for j in range(len(T_X) - 1): tf.append((i * 5 + j, i * 5 + j + 1, (i + 1) * 5 + j + 1, (i + 1) * 5 + j))
     M.add(tv, tf, lambda c, k=skin: (0, k, 0), tail=tw, cola=c1, colb=c2)
 
-# ---- legs and feet: let down they stand on the origin's plane; in flight they are drawn up small inside the belly
-def prism(a, b, ra, rb, n=4):
-    a, b = np.array(a, float), np.array(b, float); ax = b - a; ax /= np.linalg.norm(ax)
-    u = np.cross(ax, (0, 0, 1) if abs(ax[2]) < 0.9 else (1, 0, 0)); u /= np.linalg.norm(u); w = np.cross(ax, u)
-    vs = [tuple(p + (u * math.cos(2 * pi * j / n) + w * math.sin(2 * pi * j / n)) * r) for p, r in ((a, ra), (b, rb)) for j in range(n)]
-    fs = [(j, (j + 1) % n, n + (j + 1) % n, n + j) for j in range(n)] + [tuple(range(n))[::-1], tuple(range(n, 2 * n))]
-    return vs, fs
+# ---- legs and feet: solved, not posed (see the top of the file)
+def _unit(v):
+    v = np.asarray(v, float); return v / max(np.linalg.norm(v), 1e-12)
+def body_xf(p, pitch=0.0, crouch=0.0, roll=0.0, direction=False):
+    """A point (or a direction) of the body, tipped about the hips, sunk onto the legs and rolled: as the page does it."""
+    p = np.asarray(p, float); c, s_ = math.cos(pitch), math.sin(pitch); h = np.zeros(3) if direction else np.array(HIP); d = p - h
+    q = h + np.array((d[0], d[1] * c + d[2] * s_, d[2] * c - d[1] * s_)) - (np.zeros(3) if direction else np.array((0, crouch, 0)))
+    c, s_ = math.cos(roll), math.sin(roll); h = np.zeros(3) if direction else np.array(CENTRE); d = q - h
+    return h + np.array((d[0] * c - d[1] * s_, d[0] * s_ + d[1] * c, d[2]))
+def leg_solve(root, sole, n):
+    """Two bones from the knee to the foot joint, which stands FOOT_H off the sole's point along the normal. The ankle bends
+    toward LEG_POLE. Out of reach, the foot comes as far as the leg goes. -> ankle, foot joint."""
+    l1, l2 = LEG_LEN; v = np.asarray(sole, float) + np.asarray(n, float) * FOOT_H - root; dist = max(np.linalg.norm(v), 1e-9); u = v / dist
+    d = min(max(dist, abs(l1 - l2) + 0.0004), (l1 + l2) * 0.985)
+    a = (l1 * l1 - l2 * l2 + d * d) / (2 * d); h = math.sqrt(max(l1 * l1 - a * a, 0.0))
+    pole = np.array((LEG_POLE[0] * np.sign(root[0]), LEG_POLE[1], LEG_POLE[2])); w = _unit(pole - u * (pole @ u))
+    return root + u * a + w * h, root + u * d
+def bone_frame(a, b):
+    e = _unit(np.asarray(b, float) - a); s1 = _unit(np.cross(e, (1.0, 0.0, 0.0))); return e, s1, np.cross(e, s1)
+def foot_frame(n, yaw=0.0):
+    n = _unit(n); f = np.array((math.sin(yaw), 0.0, math.cos(yaw))); f = _unit(f - n * (f @ n)); return np.cross(n, f), n, f      # across, up, forward
+def leg_vertices(coords, normals, part, root, sole, n, yaw=0.0, radius=FLAT):
+    """Leg vertices from their bone coordinates. part: 1 shin, 2 tarsus, 3 toes. -> positions, normals"""
+    ankle, joint = leg_solve(root, sole, n); P = np.zeros_like(coords); N = np.zeros_like(coords)
+    for k, (a, b) in ((1, (root, ankle)), (2, (ankle, joint))):
+        e, s1, s2 = bone_frame(a, b); m = part == k
+        P[m] = a + np.outer(coords[m, 2], b - a) + np.outer(coords[m, 0], s1) + np.outer(coords[m, 1], s2)
+        N[m] = np.outer(normals[m, 0], s1) + np.outer(normals[m, 1], s2) + np.outer(normals[m, 2], e)
+    x, up, f = foot_frame(n, yaw); m = part == 3; c = coords[m]; nn = normals[m]; th = c[:, 2] / radius; ct, st = np.cos(th), np.sin(th)
+    base = joint - up * FOOT_H                                          # the sole's point (the foot follows the leg when the place is out of reach)
+    P[m] = base + np.outer(c[:, 0], x) + np.outer((radius + c[:, 1]) * ct - radius, up) + np.outer((radius + c[:, 1]) * st, f)
+    N[m] = np.outer(nn[:, 0], x) + ct[:, None] * np.outer(nn[:, 1], up) + st[:, None] * np.outer(nn[:, 1], f) + ct[:, None] * np.outer(nn[:, 2], f) - st[:, None] * np.outer(nn[:, 2], up)
+    return P, N
+LEG_BASE = len(M.V); leg_coord, leg_nrm = [], []
+def add_leg_part(side, part, coords, normals, faces, hint, cola, colb):
+    """Add leg geometry given in bone coordinates; its stored position is the bird standing at rest on flat ground."""
+    coords = np.array(coords, float); normals = np.array(normals, float); root = np.array((side * LEG_ROOT[0], LEG_ROOT[1], LEG_ROOT[2]))
+    P, N = leg_vertices(coords, normals, np.full(len(coords), part), root, np.array((side * STANCE[0], STANCE[1], STANCE[2])), np.array((0.0, 1.0, 0.0)))
+    M.add([tuple(v) for v in P], faces, hint(P), leg=float(side * part), cola=cola, colb=colb, nrm=[tuple(v) for v in N])
+    leg_coord.extend(coords.tolist()); leg_nrm.extend(normals.tolist())
+def tube(radii, n=4):
+    """A bone as a tapering tube with n sides: rings at t = 0 and 1, closed at the ankle end(s) given."""
+    cs, ns = [], []
+    for t, r in ((0.0, radii[0]), (1.0, radii[1])):
+        for j in range(n): a = 2 * pi * (j + 0.5) / n; cs.append((r * math.cos(a), r * math.sin(a), t)); ns.append((math.cos(a), math.sin(a), 0.0))
+    return cs, ns, [(j, (j + 1) % n, n + (j + 1) % n, n + j) for j in range(n)]
+def away_from_axis(P, n=4):
+    a, b = P[:n].mean(axis=0), P[n:2 * n].mean(axis=0); e = _unit(b - a)
+    def hint(c):
+        c = np.asarray(c); t = (c - a) @ e
+        if t < 1e-6: return tuple(-e)
+        if t > np.linalg.norm(b - a) - 1e-6: return tuple(e)
+        return tuple(c - (a + e * t))
+    return hint
+TOES = ((0.0, 0.0105, 3), (0.45, 0.0090, 3), (-0.45, 0.0090, 3), (pi, 0.0078, 2))        # angle from straight ahead, length, segments (the last is the hind toe)
 for side in (1, -1):
-    foot = np.array((side * 0.0078, 0.0010, -0.0015)); top = np.array((side * 0.0062, HIP[1] + 0.001, HIP[2]))
-    parts = [prism(top, foot, 0.0009, 0.00085)]
-    for ang, ln in ((0.0, 0.0105), (0.5, 0.0092), (-0.5, 0.0092), (pi, 0.0075)):
-        tip = foot + np.array((math.sin(ang) * side, 0, math.cos(ang))) * ln; tip[1] = 0.0006
-        parts.append(prism(foot + np.array((0, -0.0002, 0)), tip, 0.00075, 0.0004, 3))
-    stow = np.array((side * 0.0055, 0.0315, -0.010))
-    for vs, fs in parts:
-        centre_all = (top + foot) / 2
-        tucked = [tuple(stow + (np.array(v) - centre_all) * 0.12) for v in vs]
-        M.add(tucked, fs, 'closed', fold=[tuple(np.array(v) - np.array(t)) for v, t in zip(vs, tucked)], leg=1.0, cola=A['leg'], colb=B['leg'])
+    # the shin: feathered where it leaves the flank, bare at the ankle. Closed at the ankle.
+    cs, ns, fs = tube((0.0021, 0.0012)); fs.append((4, 5, 6, 7))
+    add_leg_part(side, 1, cs, ns, fs, away_from_axis, [mix3(A['flank'], A['pale'], 0.4)] * 4 + [A['leg']] * 4, [B['flank']] * 4 + [B['leg']] * 4)
+    # the tarsus. Closed at the ankle; its lower end is inside the foot.
+    cs, ns, fs = tube((0.00095, 0.0008)); fs.append((0, 1, 2, 3))
+    add_leg_part(side, 2, cs, ns, fs, away_from_axis, A['leg'], B['leg'])
+    # toes: three forward, one back, each a few three-sided segments ending in a claw's point; flat under, ridged above
+    for ang, ln, seg in TOES:
+        d = np.array((math.sin(ang), 0.0, math.cos(ang))); across = np.array((math.cos(ang), 0.0, -math.sin(ang))); up = np.array((0.0, 1.0, 0.0)); cs, ns, fs = [], [], []
+        for j in range(seg):
+            t = j / seg; c = d * ln * t; w = lerp(0.0008, 0.0005, t); hgt = lerp(0.0016, 0.0009, t)
+            cs += [tuple(c + up * hgt), tuple(c - across * w + up * 0.0001), tuple(c + across * w + up * 0.0001)]
+            ns += [(0.0, 1.0, 0.0), tuple(_unit(-across + up * 0.35)), tuple(_unit(across + up * 0.35))]
+        cs.append(tuple(d * ln + up * 0.0001)); ns.append(tuple(_unit(d + up * 0.6))); tip = 3 * seg
+        for j in range(seg - 1):
+            for k in range(3): fs.append((3 * j + k, 3 * j + (k + 1) % 3, 3 * (j + 1) + (k + 1) % 3, 3 * (j + 1) + k))
+        for k in range(3): fs.append((3 * (seg - 1) + k, 3 * (seg - 1) + (k + 1) % 3, tip))
+        def toe_hint(P, d=d, ln=ln):
+            a, b = P[:3].mean(axis=0), P[-1]; e = _unit(b - a)
+            return lambda c: tuple(np.asarray(c) - (a + e * ((np.asarray(c) - a) @ e)))
+        add_leg_part(side, 3, cs, ns, fs, toe_hint, A['leg'], B['leg'])
+LEG_COORD = np.array(leg_coord); LEG_NRM = np.array(leg_nrm)
 
 # ---------------------------------------------------------------- normals of the other pose (area-weighted)
 V = np.array(M.V); FOLD = np.array(M.att['fold'])
@@ -320,6 +398,7 @@ N0 = vertex_normals(V); FOLDN = vertex_normals(V + FOLD)
 _given = np.array(M.att.pop('nrm')); _has = np.linalg.norm(_given, axis=1) > 0.5
 N0[_has] = _given[_has]; FOLDN[_has] = _given[_has]
 _still = np.linalg.norm(FOLD, axis=1) < 1e-9; FOLDN[_still] = N0[_still]
+FOLD[LEG_BASE:LEG_BASE + len(LEG_COORD)] = LEG_COORD; FOLDN[LEG_BASE:LEG_BASE + len(LEG_COORD)] = LEG_NRM      # legs: bone coordinates, not offsets
 ATT = {k: np.array(v, dtype=np.float32) for k, v in M.att.items()}
 
 # ---------------------------------------------------------------- to Blender
@@ -338,8 +417,9 @@ attr = nt.nodes.new('ShaderNodeAttribute'); attr.attribute_name = '_COLA'; nt.li
 bird = make_object('bird', V, normals=N0, extra={'_FOLD': FOLD, '_FOLDN': FOLDN, '_WING': ATT['wing'], '_HEAD': ATT['head'], '_TAIL': ATT['tail'], '_LEG': ATT['leg'], '_FLUFF': ATT['fluff'],
                                '_COLA': ATT['cola'], '_COLB': ATT['colb']})
 bird.data.materials.append(mat)
-for k, v in (('hip', HIP), ('shoulder', SHOULDER), ('neck', NECK), ('tail_base', TAIL_BASE), ('bill_base', BILL_BASE), ('centre', CENTRE)): bird[k] = [float(x) for x in v]
-bird['tail_length'] = float(TAIL_LEN)
+for k, v in (('hip', HIP), ('shoulder', SHOULDER), ('neck', NECK), ('tail_base', TAIL_BASE), ('bill_base', BILL_BASE), ('centre', CENTRE),
+             ('leg_root', LEG_ROOT), ('leg_len', LEG_LEN), ('leg_pole', LEG_POLE), ('stance', STANCE), ('tuck', TUCK), ('tuck_n', TUCK_N)): bird[k] = [float(x) for x in v]
+bird['tail_length'] = float(TAIL_LEN); bird['foot_h'] = float(FOOT_H); bird['tuck_r'] = float(TUCK_R)
 tris = sum(len(f) - 2 for f in M.F)
 
 for o in scene.objects: o.select_set(o is bird)
@@ -350,7 +430,8 @@ print('wrote', out, os.path.getsize(out), 'bytes;', len(V), 'vertices,', tris, '
 
 # ---------------------------------------------------------------- poses: the same arithmetic as the page's vertex shader (birds.js)
 def pose(species=0, flap_a=0.0, flap_b=0.0, wing_fold=0.0, leg_ext=0.0, unpitch=0.0, yaw=0.0, nod=0.0, tilt=0.0, tail_pitch=0.0, tail_fan=0.0,
-         fluff=0.0, pitch=0.0, roll=0.0, crouch=0.0, scale=1.0):
+         fluff=0.0, pitch=0.0, roll=0.0, crouch=0.0, scale=1.0, feet=None):
+    """leg_ext: 1 = the feet stand (at STANCE on flat ground, or as `feet` says: {side: dict(sole=, n=, yaw=, radius=)}), 0 = drawn up under the belly."""
     P = V.copy(); N = N0.copy(); w = ATT['wing'].astype(float); side = np.sign(w); span = np.abs(w); isw = span > 0
     hw = np.minimum(ATT['head'], 1.0).astype(float); bill = ATT['head'] > 1.5; tl = ATT['tail'].astype(float); leg = ATT['leg'].astype(float)
     P += N0 * (fluff * ATT['fluff'])[:, None]
@@ -373,9 +454,14 @@ def pose(species=0, flap_a=0.0, flap_b=0.0, wing_fold=0.0, leg_ext=0.0, unpitch=
     v = P - np.array(TAIL_BASE); v[:, 0] *= 1 + tail_fan * tl; P = np.array(TAIL_BASE) + rx(v, tail_pitch * tb); N = rx(N, tail_pitch * tb)
     full = np.full(len(P), 1.0)
     Q = np.array(HIP) + rx(P - np.array(HIP), full * pitch); Q[:, 1] -= crouch; N = rx(N, full * pitch)
-    E = V + FOLD; E[:, 1] *= 1 - crouch / HIP[1]
-    k = (leg * leg_ext)[:, None]; Q = Q + (E - Q) * k; N = N + (FOLDN - N) * k
     Q = np.array(CENTRE) + rz(Q - np.array(CENTRE), full * roll); N = rz(N, full * roll)
+    part = np.abs(leg).round().astype(int)                             # legs: each one solved from its knee (which went with the body) to where its foot stands
+    for side in (1, -1):
+        m = np.sign(leg) == side; root = body_xf((side * LEG_ROOT[0], LEG_ROOT[1], LEG_ROOT[2]), pitch, crouch, roll)
+        tn = body_xf(TUCK_N, pitch, 0.0, roll, direction=True); air = body_xf((side * TUCK[0], TUCK[1], TUCK[2]), pitch, crouch, roll) - tn * FOOT_H
+        g = dict(sole=(side * STANCE[0], STANCE[1], STANCE[2]), n=(0.0, 1.0, 0.0), yaw=0.0, radius=FLAT); g.update((feet or {}).get(side, {}))
+        sole = air + (np.array(g['sole'], float) - air) * leg_ext; n = _unit(tn + (np.array(g['n'], float) - tn) * leg_ext)
+        Q[m], N[m] = leg_vertices(FOLD[m].astype(float), FOLDN[m].astype(float), part[m], root, sole, n, g['yaw'] * leg_ext, 1.0 / lerp(1.0 / TUCK_R, 1.0 / g['radius'], leg_ext))
     return Q * scale, N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
 
 POSES = [
@@ -420,7 +506,12 @@ if 'preview' in ARGS:
         c = Vector(view).normalized(); fwd = -c; right = fwd.cross(Vector(up)).normalized(); upc = right.cross(fwd)
         made = []; n = len(poses)
         for i, (label, kw) in enumerate(poses):
-            P, PN = pose(**kw); off = np.array(right) * (i - (n - 1) / 2) * spacing
+            kw = dict(kw); twig = kw.pop('twig', None); off = np.array(right) * (i - (n - 1) / 2) * spacing
+            if twig:                                                   # perched on a twig of this radius (model units) running across the bird: the toes go round it
+                kw['feet'] = {sd: dict(radius=twig) for sd in (1, -1)}; off = off + np.array((0, 0.06, 0)); r = twig * kw.get('scale', 1.0)
+                bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=r, depth=0.09, location=bl(Vector(off) + Vector((0, -r, STANCE[2] * kw.get('scale', 1.0)))), rotation=(0, pi / 2, 0))
+                tw = bpy.context.object; tw.data.materials.append(gm); made.append(tw)
+            P, PN = pose(**kw)
             if kw.get('leg_ext', 0) < 0.5: off = off + np.array((0, 0.10 if lift is None else lift, 0))          # flying birds hang in the air
             ob = make_object('p%d' % i, P + off, {'_COLA': ATT['cola'], '_COLB': ATT['colb']}, normals=PN); ob.data.materials.append(pm[kw.get('species', 0)]); made.append(ob)
         ground.hide_render = not ground_on
@@ -440,6 +531,17 @@ if 'preview' in ARGS:
         ('flying_below', flying, (0.2, -1, 0.3), dict(up=(0, 0, 1), height=440, ground_on=False)),
         ('heads', POSES[:2], (0.9, 0.15, 0.45), dict(spacing=0.085, zoom=1.0, height=760, target_y=0.062)),
         ('reference', [('reference pose (as exported)', dict(species=0)), ('reference pose, sparrow colours', dict(species=1))], (0.75, 0.45, 0.65), dict(target_y=0.11)),
+        ('legs_side', [('sparrow standing', dict(species=1, wing_fold=1, leg_ext=1, pitch=0.42, unpitch=-0.36, crouch=0.009, scale=1.12)),
+                       ('sparrow standing tall', dict(species=1, wing_fold=1, leg_ext=1, pitch=0.36, unpitch=-0.3, crouch=0.003, scale=1.12)),
+                       ('sparrow crouched to spring', dict(species=1, wing_fold=1, leg_ext=1, pitch=0.3, unpitch=-0.25, crouch=0.016, scale=1.12)),
+                       ('white-eye on a 5 mm twig', dict(species=0, wing_fold=1, leg_ext=1, pitch=0.5, unpitch=-0.41, crouch=0.007, scale=0.94, twig=0.005)),
+                       ('white-eye, legs half drawn up', dict(species=0, flap_a=0.5, flap_b=0.2, leg_ext=0.5, pitch=0.3, scale=0.94)),
+                       ('sparrow, legs drawn up', dict(species=1, flap_a=-0.3, flap_b=-0.2, leg_ext=0, pitch=0.1, scale=1.12))], (1, 0.06, 0.12), dict(spacing=0.15, height=620, target_y=0.045)),
+        ('legs_front', [('sparrow standing', dict(species=1, wing_fold=1, leg_ext=1, pitch=0.42, unpitch=-0.36, crouch=0.009, scale=1.12)),
+                        ('white-eye on a 5 mm twig', dict(species=0, wing_fold=1, leg_ext=1, pitch=0.5, unpitch=-0.41, crouch=0.007, scale=0.94, twig=0.005)),
+                        ('white-eye on a 12 mm limb', dict(species=0, wing_fold=1, leg_ext=1, pitch=0.5, unpitch=-0.41, crouch=0.007, scale=0.94, twig=0.012))], (0.25, 0.1, 1), dict(spacing=0.12, height=760, target_y=0.045)),
+        ('legs_below', [('sparrow standing', dict(species=1, wing_fold=1, leg_ext=1, pitch=0.42, unpitch=-0.36, crouch=0.009, scale=1.12)),
+                        ('sparrow, legs drawn up', dict(species=1, flap_a=0.3, leg_ext=0, pitch=0.1, scale=1.12))], (0.5, -1, 0.3), dict(up=(0, 0, 1), spacing=0.2, height=620, ground_on=False)),
         ('extremes', [('white-eye preening over its shoulder', dict(species=0, wing_fold=0.93, leg_ext=1, pitch=0.5, unpitch=-0.41, yaw=2.15, nod=-0.35, tilt=0.25, crouch=0.004, fluff=0.0015, scale=0.94)),
                       ('sparrow bowing to drink', dict(species=1, wing_fold=1, leg_ext=1, pitch=-0.42, unpitch=0.1, nod=-0.5, tail_pitch=0.45, crouch=0.008, fluff=0.0012, scale=1.12)),
                       ('sparrow swallowing, bill up', dict(species=1, wing_fold=1, leg_ext=1, pitch=0.62, unpitch=-0.5, nod=0.4, crouch=0.004, fluff=0.0012, scale=1.12)),

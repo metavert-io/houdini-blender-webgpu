@@ -38,7 +38,7 @@ export async function makeLife(scene, url, { layout, heightAt, shoreAt, waterY, 
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s3 = new THREE.Vector3(), tmp = new THREE.Vector3(), zero = new THREE.Matrix4().makeScale(0, 0, 0);
 
   // ---- the wind bell under the eave
-  let bell = null, paper = null;
+  let bell = null, paper = null, rung = 0;
   const furin = find('furin');
   if (furin) {
     bell = furin.clone(true); bell.traverse(o => { if (o.name === 'furin_paper') paper = o;
@@ -74,9 +74,10 @@ export async function makeLife(scene, url, { layout, heightAt, shoreAt, waterY, 
     });
     if (dfly) { dfly.xfA.needsUpdate = true; dfly.attr.needsUpdate = true; }
     if (bfly) { bfly.xfA.needsUpdate = true; bfly.attr.needsUpdate = true; }
-    if (bell) { const g = 0.5 + 0.5 * Math.sin(t * 0.31) * Math.sin(t * 0.17), k = wind * (0.35 + 0.65 * g);
+    if (bell) { const g = 0.5 + 0.5 * Math.sin(t * 0.31) * Math.sin(t * 0.17), k = wind * (0.35 + 0.65 * g) + rung * 6;
+      rung *= Math.exp(-dt * 1.1);                                       // a touch sets it swinging; it settles in a few seconds
       bell.rotation.z = Math.sin(t * 2.1) * 0.05 * k; bell.rotation.x = Math.cos(t * 1.7) * 0.04 * k;
       if (paper) { paper.rotation.z = Math.sin(t * 3.1) * 0.5 * k + 0.15 * k; paper.rotation.y = Math.sin(t * 1.3) * 1.2 * k; } }
   }
-  return { update };
+  return { update, bell, ring(strength = 1) { rung = Math.min(1.5, rung + strength); } };
 }

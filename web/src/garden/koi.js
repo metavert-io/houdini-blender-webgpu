@@ -111,6 +111,7 @@ export function makeKoi(scene, geometry, { heightAt, groundAt = heightAt, water,
     data[4 * i + 3] = rnd() * 0.98 + 10 * (i % 5 === 4 ? 2 : (i % 2));
   }
   let lure = null;                                                    // where the water was last touched: a mild curiosity
+  const scares = []; let clockNow = 0;                                // splashes that frighten: { x, z, r, t }
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
   const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
   const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -156,6 +157,11 @@ export function makeKoi(scene, geometry, { heightAt, groundAt = heightAt, water,
       if (isFood) { f.liftT = sstep(1.0, 0.25, d);                     // rise to it, and take it
         if (d < 0.05 + 0.02 * f.size) { goal.alive = false; f.target = null; water.poke(goal.x, goal.z, 0.006, 0.055); f.stroke = Math.min(1.3, f.stroke + 0.5); } }
     } else f.liftT = 0;
+    // 7. fright: a splash nearby sends it off, fast at first, and puts food out of mind for a moment
+    for (const s of scares) {
+      const age = t - s.t, sx = f.x - s.x, sz = f.z - s.z, d = Math.hypot(sx, sz) + 1e-4; if (age > 3 || age < 0 || d > s.r) continue;
+      const k = (1 - age / 3) * sstep(s.r, s.r * 0.3, d); dx += sx / d * k * 5; dz += sz / d * k * 5; vT = Math.max(vT, 0.62 * k + 0.08); f.liftT = 0; f.stroke = Math.min(1.3, f.stroke + k * dt * 6);
+    }
     // turn toward the sum, at a limited rate that itself changes smoothly
     const err = wrap(Math.atan2(dx, dz) - f.th);
     const wT = Math.max(-1.25, Math.min(1.25, err * 1.5));
@@ -200,6 +206,7 @@ export function makeKoi(scene, geometry, { heightAt, groundAt = heightAt, water,
   }
 
   function update(dt, t) {
+    clockNow = t;
     if (dt <= 0) return;
     const n = dt > 1 / 45 ? 2 : 1, h = dt / n;
     for (const c of food) { c.takers = 0; if (c.alive) { c.age += dt; if (c.age > 70) c.alive = false; c.x += Math.sin(t * 0.3 + c.ph) * 0.004 * dt; } }
@@ -242,5 +249,7 @@ export function makeKoi(scene, geometry, { heightAt, groundAt = heightAt, water,
         for (const [oa, ra] of DISCS) for (const [ob, rb] of DISCS) overlap = Math.max(overlap, ra * A.size + rb * B.size - Math.hypot(A.x + ax * oa * A.size - B.x - bx * ob * B.size, A.z + az * oa * A.size - B.z - bz * ob * B.size)); } }
     return { overlap, under, over };
   }
-  return { mesh, fish, update, feed, check, lureTo(x, z, t) { lure = { x, z, t, depth: depthAt(x, z) }; } };
+  return { mesh, fish, update, feed, check, lureTo(x, z, t) { lure = { x, z, t, depth: depthAt(x, z) }; },
+    /** Something hit the water at (x, z): fish within r metres dart away. */
+    startle(x, z, r = 2.4) { scares.push({ x, z, r, t: clockNow }); if (scares.length > 6) scares.shift(); lure = null; } };
 }

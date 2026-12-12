@@ -24,7 +24,7 @@ export function makeFallingLeaves(scene, { sources, atlases, palettes, heightAt,
   mat.colorNode = Fn(() => {
     const leaf = mix(palettes[0](vV.y), palettes[1](vV.y), smoothstep(0.5, 0.6, vV.z)).mul(tl ? tl.r.mul(1.35) : 1.0);
     const petal = palettes[2](vV.y).mul(tp ? tp.r.mul(1.3) : 1.0);
-    return withWet(mix(leaf, petal, isPetal));
+    return mix(withWet(mix(leaf, petal, isPetal)), vec3(0.9, 0.93, 0.98), smoothstep(2.5, 2.6, vV.z));      // kind 3: a clot of snow knocked off a branch
   })();
   mat.opacityNode = mix(aLeaf, aPetal, isPetal).mul(vV.w); mat.alphaTestNode = float(0.5);
   const mesh = new THREE.InstancedMesh(g, mat, MAX); mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -47,6 +47,20 @@ export function makeFallingLeaves(scene, { sources, atlases, palettes, heightAt,
     e.set(rnd() * 6.28, rnd() * 6.28, rnd() * 6.28); l.q.setFromEuler(e);
     l.petal = kind === 'petal'; l.state = 0; l.age = 0; l.life = 30 + rnd() * 30; l.size = l.petal ? 0.02 + rnd() * 0.01 : 0.055 + rnd() * 0.03; l.ph = rnd() * 6.28; l.alive = true;
     data.set([(rnd() * 4) | 0, rnd(), l.petal ? 2 : src.tree, 1], 4 * i);
+  }
+
+  /** A shaken branch: n things let go at once from around (x, y, z). kind: 'leaf' (tree 0 red, 1 gold), 'petal' or 'snow'. */
+  function burst(x, y, z, n, kind, tree = 0, spread = 0.45) {
+    for (let k = 0; k < n; k++) {
+      const i = L.findIndex(l => !l.alive); if (i < 0) return;
+      const l = L[i], a = rnd() * 6.283, r = Math.sqrt(rnd()) * spread;
+      l.p.set(x + Math.cos(a) * r, y + (rnd() - 0.5) * spread, z + Math.sin(a) * r);
+      l.v.set((rnd() - 0.5) * 0.8, -0.1 - rnd() * 0.5, (rnd() - 0.5) * 0.8); l.w.set(rnd() * 8 - 4, rnd() * 6 - 3, rnd() * 8 - 4);
+      e.set(rnd() * 6.28, rnd() * 6.28, rnd() * 6.28); l.q.setFromEuler(e);
+      l.petal = kind !== 'leaf'; l.state = 0; l.age = rnd() * 0.3; l.life = kind === 'snow' ? 6 + rnd() * 6 : 30 + rnd() * 30; l.ph = rnd() * 6.28; l.alive = true;
+      l.size = kind === 'snow' ? 0.03 + rnd() * 0.035 : kind === 'petal' ? 0.02 + rnd() * 0.01 : 0.055 + rnd() * 0.03;
+      data.set([(rnd() * 4) | 0, rnd(), kind === 'snow' ? 3 : kind === 'petal' ? 2 : tree, 1], 4 * i);
+    }
   }
 
   /** dt seconds; wind: {x, z}; rate: things per second; kind: 'leaf' | 'petal' | null (nothing falls) */
@@ -83,5 +97,5 @@ export function makeFallingLeaves(scene, { sources, atlases, palettes, heightAt,
     }
     mesh.instanceMatrix.needsUpdate = true; attr.needsUpdate = true;
   }
-  return { mesh, update };
+  return { mesh, update, burst };
 }
