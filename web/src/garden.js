@@ -27,6 +27,11 @@ import { makeFireflies } from './garden/fireflies.js';
 import { makeMoss } from './garden/moss.js';
 import { makeLife } from './garden/life.js';
 import { makeBirds } from './garden/birds.js';
+import { makeHeron } from './garden/heron.js';
+import { makeCollider } from './garden/collide.js';
+import { gatherSolids } from './garden/solids.js';
+import { makePlay } from './garden/play.js';
+import { makeTour } from './garden/tour.js';
 
 const D = './data/garden/';
 const OFF = new Set((params.get('off') || '').split(','));          // ?off=mirror,shadow,bloom,msaa,ao,rays,env,moss,life,birds — for measuring what costs what
@@ -39,6 +44,7 @@ const props = await loadProps(D + 'props.glb', M);
 const aoBin = meta.ground_ao ? await loadBin(D + meta.ground_ao.file, Uint8Array) : null;
 const flowBin = meta.flow ? await loadBin(D + meta.flow.file, Uint8Array) : null;
 const streamBin = meta.stream?.map ? await loadBin(D + meta.stream.map.file, Uint8Array) : null;
+const contactBin = meta.contact ? await loadBin(D + meta.contact.file, Uint8Array) : null;
 
 // ---------------------------------------------------------------- renderer, scene, camera
 const renderer = new THREE.WebGPURenderer({ antialias: !OFF.has('msaa') });
@@ -91,8 +97,14 @@ if (streamBin) {
   streamWet = wp => { const u = wp.xz.sub(vec2(m.x0, m.z0)).div(vec2(m.w * m.cell, m.h * m.cell)), d = u.sub(0.5).abs();
     return texture(t, u).rg.mul(smoothstep(0.5, 0.49, max(d.x, d.y))); };
 }
+// the shade each pebble casts on the ground at its own foot (baked by the rocks stage), 0..1 at a world position
+let contact = null;
+if (contactBin) {
+  const m = meta.contact, t = new THREE.DataTexture(contactBin, m.w, m.h, THREE.RedFormat, THREE.UnsignedByteType); t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true;
+  contact = wp => texture(t, wp.xz.sub(vec2(m.x0, m.z0)).div(vec2(m.w * m.cell, m.h * m.cell))).r;       // the map has an empty margin, so clamping at its edge reads no shade
+}
 const fine = meta.stream?.map ? (m => [m.x0, m.z0, m.x0 + m.w * m.cell, m.z0 + m.h * m.cell])(meta.stream.map) : null;      // the ground is meshed finely where the stream runs
-const terrain = makeTerrain(scene, meta.terrain, h16, masks, { mat: M, caustics, layout: LAY, aoTex, streamWet, fine });
+const terrain = makeTerrain(scene, meta.terrain, h16, masks, { mat: M, caustics, layout: LAY, aoTex, streamWet, fine, contact });
 const water = makeWater(scene, renderer, meta, terrain, packs, { mirror: !OFF.has('mirror'), flow: flowBin });
 const stream = makeStream(scene, packs, meta.stream ?? {});
 
@@ -150,8 +162,8 @@ if (props) {
   placed.basin = place(scene, P.basin, LAY.basin.x, terrain.heightAt(LAY.basin.x, LAY.basin.z) - 0.02, LAY.basin.z, LAY.basin.yaw);
   placed.scarer = place(scene, P.deer_scarer, LAY.deer_scarer.x, terrain.heightAt(LAY.deer_scarer.x, LAY.deer_scarer.z) - 0.02, LAY.deer_scarer.z, LAY.deer_scarer.yaw);
   placed.veranda = place(scene, P.veranda, 0, terrain.heightAt(0, LAY.veranda.z) - 0.02, LAY.veranda.z, 0);
-  makeFence(scene, P.fence_panel, LAY.garden, terrain.heightAt);
-  if (P.stone_post) for (const [x, z] of [[LAY.court.xmax + 0.25, LAY.court.zmin - 0.2], [LAY.court.xmax + 0.3, LAY.court.zmax - 0.4]]) place(scene, P.stone_post, x, terrain.heightAt(x, z) - 0.03, z, x * 37);
+  placed.fence = makeFence(scene, P.fence_panel, LAY.garden, terrain.heightAt); placed.posts = [];
+  if (P.stone_post) for (const [x, z] of [[LAY.court.xmax + 0.25, LAY.court.zmin - 0.2], [LAY.court.xmax + 0.3, LAY.court.zmax - 0.4]]) placed.posts.push(place(scene, P.stone_post, x, terrain.heightAt(x, z) - 0.03, z, x * 37));
   if (packs.lily_pads) {                                               // water-lilies open in summer; a few last into autumn
     const li = packs.lily_pads.inst;
     for (let i = 0; i < li.length / 6; i++) { const f = place(scene, P.lily_flower, li[6 * i] + 0.02, WATER + 0.012, li[6 * i + 2] - 0.02, li[6 * i + 4], 0.95 * li[6 * i + 3]);
@@ -209,6 +221,21 @@ const pebbleTop = (() => {
   return (x, z) => { const a = Math.floor((x - B.x0) / C), b = Math.floor((z - B.z0) / C); return a < 0 || b < 0 || a >= w || b >= h ? -9 : top[b * w + a]; };
 })();
 const pondBedAt = (x, z) => Math.max(terrain.heightAt(x, z), pebbleTop(x, z));
+// The same for every pebble in the garden, finer: each one as the dome it is, for rays and for pebbles that are thrown.
+const bedAt = (() => {
+  const I = packs.pebbles?.inst; if (!I) return terrain.heightAt;
+  let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (let i = 0; i < I.length; i += 13) { x0 = Math.min(x0, I[i]); x1 = Math.max(x1, I[i]); z0 = Math.min(z0, I[i + 2]); z1 = Math.max(z1, I[i + 2]); }
+  x0 -= 0.2; z0 -= 0.2; const C = 0.02, w = Math.ceil((x1 + 0.2 - x0) / C), h = Math.ceil((z1 + 0.2 - z0) / C), top = new Float32Array(w * h).fill(-9), K = 0.72;      // K: how far a pebble shape reaches, in its own units
+  for (let i = 0; i < I.length; i += 13) {
+    const x = I[i], y = I[i + 1], z = I[i + 2], rx = Math.max(I[i + 7], I[i + 9]) * K, hy = Math.max(I[i + 8], 0.6 * Math.min(I[i + 7], I[i + 9])) * K;
+    for (let b = Math.max(0, Math.floor((z - rx - z0) / C)); b <= Math.min(h - 1, Math.floor((z + rx - z0) / C)); b++)
+      for (let a = Math.max(0, Math.floor((x - rx - x0) / C)); a <= Math.min(w - 1, Math.floor((x + rx - x0) / C)); a++) {
+        const dx = (x0 + (a + 0.5) * C - x) / rx, dz = (z0 + (b + 0.5) * C - z) / rx, q = 1 - dx * dx - dz * dz; if (q <= 0) continue;
+        const t = y + hy * Math.sqrt(q); if (top[b * w + a] < t) top[b * w + a] = t;
+      }
+  }
+  return (x, z) => { const a = Math.floor((x - x0) / C), b = Math.floor((z - z0) / C), g = terrain.heightAt(x, z); return a < 0 || b < 0 || a >= w || b >= h ? g : Math.max(g, top[b * w + a]); };
+})();
 const koi = makeKoi(scene, props?.firstGeometry('koi') ?? null, { heightAt: pondBedAt, groundAt: terrain.heightAt, water, waterY: WATER, caustics, obstacles: pondStones });
 const falling = makeFallingLeaves(scene, {
   sources: { leaf: [packs.maple_a_sprays && { sprays: packs.maple_a_sprays, tree: 0 }, packs.maple_b_sprays && { sprays: packs.maple_b_sprays, tree: 1 }].filter(Boolean),
@@ -221,9 +248,13 @@ water.mirrorSkipsSmall(camera);
 makeFireflies(scene);
 const life = OFF.has('life') ? null : await makeLife(scene, D + 'life.glb', { layout: LAY, heightAt: terrain.heightAt, shoreAt: terrain.shoreAt, waterY: WATER, shrubs: meta.layout.azaleas ?? [] });
 let birds = null;
-if (!OFF.has('birds')) try { birds = await makeBirds(scene, D + 'birds.glb', { layout: LAY, meta, packs, heightAt: terrain.heightAt, shoreAt: terrain.shoreAt, waterY: WATER, water, camera }); } catch (e) { console.warn('birds', e); }
+if (!OFF.has('birds')) try { birds = await makeBirds(scene, D + 'birds.glb', { layout: LAY, meta, packs, heightAt: terrain.heightAt, shoreAt: terrain.shoreAt, waterY: WATER, water, camera, terrain, masks, fence: placed.fence }); } catch (e) { console.warn('birds', e); }
+// heron: the grey heron that wades the shallows (heron.js); ?off=heron leaves it out, ?herontest=1|2|3 are its test modes
+let heron = null;
+if (!OFF.has('heron')) try { heron = await makeHeron(scene, D + 'heron.glb', { layout: LAY, meta, packs, bedAt: pondBedAt, heightAt: terrain.heightAt, shoreAt: terrain.shoreAt, waterY: WATER, water, koi, stones: pondStones }); } catch (e) { console.warn('heron', e); }
+state.heron = heron;
 // the lantern's flame: a warm pool of light on the stones and water after dusk
-const lamp = new THREE.PointLight(0xffa858, 0, 11, 1.7); lamp.position.set(LAY.lantern.x, (placed.lantern ? placed.lantern.position.y : 0.3) + 0.52, LAY.lantern.z); scene.add(lamp);
+const lamp =new THREE.PointLight(0xffa858, 0, 11, 1.7); lamp.position.set(LAY.lantern.x, (placed.lantern ? placed.lantern.position.y : 0.3) + 0.52, LAY.lantern.z); scene.add(lamp);
 let scarerArm = null; placed.scarer?.traverse(o => { if (o.name === 'deer_scarer_arm') scarerArm = o; });
 const scarerRest = scarerArm ? scarerArm.rotation.x : 0;
 
@@ -256,12 +287,15 @@ post.outputNode = Fn(() => {
 const audio = makeAudio();
 const FOOT = meta.stream?.foot ?? LAY.fall.foot, MID = LAY.stream_sound ?? LAY.stream[Math.floor(LAY.stream.length / 2)];      // where the fall lands, and the middle of the stream: the two voices of the water
 const el = renderer.domElement;
-const walker = makeWalker(camera, el, { heightAt: terrain.heightAt, shoreAt: terrain.shoreAt, layout: LAY, waterY: WATER, stones: meta.stones?.rocks ?? [] });
+// everything solid, as triangles in a bounding-volume tree built off the main thread (walking, clicks and thrown pebbles all ask it)
+const collider = makeCollider();
+if (!OFF.has('collide')) { gatherSolids(collider, { packs, placed, heightAt: terrain.heightAt }); collider.build().then(s => { state.collider = s; }).catch(e => console.warn('collider', e)); }
+const walker = makeWalker(camera, el, { heightAt: terrain.heightAt, shoreAt: terrain.shoreAt, layout: LAY, waterY: WATER, stones: meta.stones?.rocks ?? [], collider, onInput: () => tour?.stop() });
 { const c = params.get('cam') ? params.get('cam').split(',').map(Number) : [...VIEWS[0].pos, ...VIEWS[0].target];
   walker.set(new THREE.Vector3(c[0], c[1], c[2]), new THREE.Vector3(c[3], c[4], c[5])); }
 walker.setDrift(!params.shot && params.get('drift') !== '0');
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), hit = new THREE.Vector3(), waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -WATER);
-let lastPoke = null, gustAmt = 0, downAt = null;
+let lastPoke = null, gustAmt = 0, downAt = null, tour = null, throwing = false, jolt = null;
 const setNdc = e => { ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); ray.setFromCamera(ndc, camera); };
 function pointerOnWater(e) { setNdc(e); return ray.ray.intersectPlane(waterPlane, hit) && water.inPond(hit.x, hit.z) ? hit : null; }
 /** Where the pointer's ray first meets the ground (a short march over the height field). */
@@ -277,13 +311,32 @@ el.addEventListener('pointermove', e => {
   const gp = pointerOnGround(); const far = gp ? gp.distanceTo(camera.position) : 9, reach = Math.min(far, 9) * 0.82;
   look.gust.value.set(ray.ray.origin.x + ray.ray.direction.x * reach, Math.max(ray.ray.origin.y + ray.ray.direction.y * reach, 0.3), ray.ray.origin.z + ray.ray.direction.z * reach, look.gust.value.w);
   gustAmt = Math.min(1, gustAmt + Math.hypot(e.movementX, e.movementY) * 0.012);
+  play.probe(ray.ray.origin, ray.ray.direction);
 });
+// Clicks are rays against the real geometry (play.js): what they hit answers. The tour is the camera on a spline (tour.js).
+const hasLeaves = n => { n = n.replace(/^(tree|twig):/, ''); return n === 'maple_a' ? season.leaf.mapleA.value > 0.05 : n === 'maple_b' ? season.leaf.mapleB.value > 0.05 : n === 'cherry' ? season.leaf.cherry.value > 0.05 || season.blossom.value > 0.5 : true; };
+const play = makePlay({ scene, camera, collider, heightAt: terrain.heightAt, bedAt, water, waterY: WATER, koi, audio, falling, season, params, state, birds, heron, bell: life?.bell ?? null, hasLeaves,
+  sprays: { maple_a: packs.maple_a_sprays, maple_b: packs.maple_b_sprays, cherry: packs.cherry_sprays, pine: packs.pine_sprays, bamboo: packs.bamboo_sprays },
+  stir: (x, y, z, k) => { jolt = { x, y, z, k, t: 0 }; },
+  ringBell: () => { life?.ring(1); audio.ring(0.9); },
+  tipScarer: () => { scarerT = Math.floor(scarerT / 22) * 22 + 22 - 1.6; },
+  heronNear: (x, z, r) => { const h = heron?.position; if (h && Math.hypot(h.x - x, h.z - z) < r) heron.scare(); } });
+tour = makeTour({ walker, onChange: on => { ui?.markTour(on); if (on) ui?.say('The tour: touch anything to take over'); } });
+const throwFrom = () => play.throwPebble(ray.ray.origin, ray.ray.direction);
 el.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
-el.addEventListener('pointerup', e => {                                // a click (not a drag) on the pond feeds the koi
+el.addEventListener('pointerup', e => {                                // a click (not a drag): throw, or let whatever the ray hits answer
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
-  const p = pointerOnWater(e); if (p) { water.poke(p.x, p.z, 0.008, 0.08); koi.feed(p.x, p.z); }
+  setNdc(e); if (throwing) throwFrom(); else play.act(play.pick(ray.ray.origin, ray.ray.direction));
 });
-el.addEventListener('dblclick', e => { setNdc(e); const gp = pointerOnGround(); if (gp) walker.walkToward(gp.x, gp.z); });
+el.addEventListener('dblclick', e => { if (throwing) return; setNdc(e); const gp = pointerOnGround(); if (gp) walker.walkToward(gp.x, gp.z); });
+addEventListener('keydown', e => {
+  if (e.target?.tagName === 'INPUT' || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.code === 'KeyT') throwFrom();
+  else if (e.code === 'KeyK') ui?.say(`View ${tour.addKey()} added to your path${tour.keys.length > 1 ? ' (P plays it)' : ''}`);
+  else if (e.code === 'Backspace' && tour.keys.length) ui?.say(`Last view removed: ${tour.dropKey()} left`);
+  else if (e.code === 'KeyP') { if (tour.playing) tour.stop(); else if (!tour.playMine()) ui?.say('Add at least two views with K first'); }
+});
+if (params.get('tour') && params.get('tour') !== '1') tour.load(params.get('tour'));
 
 // ---------------------------------------------------------------- hour, season, weather
 function setHour(h) { state.hour = h; hourGoal = null; lightDirty = true; }
@@ -306,6 +359,8 @@ const ui = params.shot ? null : makeUI({
   onRain: on => { state.rain = on; },
   onSound: on => audio.setOn(on),
   onDrift: on => walker.setDrift(on),
+  onTour: on => { if (on) tour.playRound(); else tour.stop(); },
+  onThrow: on => { throwing = on; if (on) ui?.say('Click to throw a pebble (T throws at any time)'); },
 });
 const setPixel = () => { look.pixel.value = 2 * Math.tan(camera.fov * Math.PI / 360) / (innerHeight * renderer.getPixelRatio()); };
 setPixel();
@@ -322,7 +377,7 @@ function captureSky() {
 
 // ---------------------------------------------------------------- loop
 const clock = { t: params.t ?? 0, dt: 0, playing: params.t === null };
-state.scene = scene; state.koi = koi; state.birds = birds; state.pebbles = packs.pebbles?.inst ?? null;
+state.scene = scene; state.koi = koi; state.birds = birds; state.pebbles = packs.pebbles?.inst ?? null; state.walker = walker; state.collide = collider; state.rays = play; state.tour = tour;
 Object.assign(state, { clock, camera, walker, renderer, seek(t) { clock.t = t; clock.playing = false; }, play() { clock.playing = true; },
   setHour, setSeason(i) { state.season = i; }, setRain(on) { state.rain = on; }, poke: (x, z, a, r) => water.poke(x, z, a, r), feed: (x, z) => koi.feed(x, z),
   view: i => walker.goTo(new THREE.Vector3(...VIEWS[i].pos), new THREE.Vector3(...VIEWS[i].target), 0.01) });
@@ -333,6 +388,7 @@ renderer.setAnimationLoop(() => {
   clock.dt = clock.playing ? real : 0; clock.t += clock.dt; look.t.value = clock.t;
   const dt = clock.dt, t = clock.t;
 
+  tour.update(real);                                                    // on a tour the spline places the camera; otherwise this does nothing
   walker.update(real);
   mossFuzz?.update(camera);
 
@@ -353,12 +409,16 @@ renderer.setAnimationLoop(() => {
 
   lamp.intensity = look.night.value * 9 * (1 + 0.06 * Math.sin(t * 7.3) + 0.04 * Math.sin(t * 12.7));
   gustAmt *= Math.exp(-real * 2.2); look.gust.value.w = gustAmt;       // the brush of the pointer fades
+  if (jolt) { jolt.t += real; const u = jolt.t / 1.3;                  // a shaken branch: a sharp gust at that spot that rings down
+    if (u >= 1) jolt = null; else look.gust.value.set(jolt.x, jolt.y, jolt.z, Math.max(gustAmt, jolt.k * (1 - u) * (0.65 + 0.35 * Math.cos(jolt.t * 26)))); }
 
   if (clock.playing) {
     water.update();
     koi.update(dt, t);
+    play.update(dt, t);
     life?.update(dt, t, state.wind, camera.position);
     birds?.update(dt, t, state.wind, camera.position);
+    heron?.update(dt, t, camera.position);
     const wx = look.windDir.value.x * state.wind, wz = look.windDir.value.y * state.wind;
     const kind = season.blossom.value > 0.5 ? 'petal' : (season.t.value > 1.5 && season.t.value < 2.75 ? 'leaf' : null);
     falling.update(dt, t, { x: wx, z: wz }, state.leaves * (kind === 'petal' ? 4.5 : 1.6) * (0.35 + state.wind), kind);
@@ -396,5 +456,6 @@ renderer.setAnimationLoop(() => {
       state.pixelRatio = +pixelRatio.toFixed(2);
     }
   }
+  if (!state.ready && params.get('tour') === '1') tour.playRound();    // ?tour=1: the garden's own tour starts with the first frame
   state.ready = true;
 });

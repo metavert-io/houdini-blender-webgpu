@@ -110,5 +110,12 @@ export function makeAudio() {
     if (t > nextBird) { if (nextBird > 0 && Math.random() < birds) bird(t + 0.05, sv < 0.8 || sv > 3.6); nextBird = t + 2.5 + Math.random() * 7; }
     if ((L.walking || 0) > 0.3 && t > nextStep) { footstep(!L.underRoof); nextStep = t + 0.62 / Math.min(2.2, L.walking / 1.3); }
   }
-  return { setOn, update, knock, get on() { return on; } };
+  /** A pebble into water: a short falling note and a breath of noise. */
+  function plop(gain = 1, pan = 0) {
+    if (!on) return;
+    tone(520, 150, ctx.currentTime + 0.01, 0.13, 0.5 * gain, pan); tone(260, 90, ctx.currentTime + 0.05, 0.2, 0.3 * gain, pan);
+  }
+  /** Stone on stone: a dry click. */
+  function click(gain = 1, pan = 0) { if (on) tone(2400 + Math.random() * 900, 1500, ctx.currentTime + 0.005, 0.03, 0.35 * gain, pan, 'triangle'); }
+  return { setOn, update, knock, plop, click, ring(strength = 1) { if (on) bell(ctx.currentTime + 0.01, strength); }, get on() { return on; } };
 }

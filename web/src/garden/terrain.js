@@ -137,6 +137,7 @@ export function makeTerrain(scene, meta, h16, masks, opt = {}) {
     const drift = mx_noise_float(vec3(wp.xz.mul(1.3), 5.0)).mul(0.25).add(0.85);
     c.assign(mix(c, snowTint.mul(mix(0.92, 1.0, n2.mul(0.5).add(0.5))), season.snow.mul(open).mul(drift).mul(smoothstep(-0.02, 0.06, shore)).mul(opt.streamWet ? float(1).sub(smoothstep(0.25, 0.7, opt.streamWet(wp).y)) : 1.0).clamp(0, 1)));      // none under the pond or the stream
     if (opt.aoTex) c.mulAssign(mix(1.0, texture(opt.aoTex, wuv(wp)).r, 0.35));           // a touch of the baked shade in the colour itself
+    if (opt.contact) c.mulAssign(mix(1.0, 0.36, opt.contact(wp)));                        // the ground is dark and damp where a pebble is pressed into it
     if (opt.caustics) c.mulAssign(opt.caustics(wp));
     return c;
   })();
@@ -161,7 +162,7 @@ export function makeTerrain(scene, meta, h16, masks, opt = {}) {
     const band = smoothstep(0.12, -0.01, b.w).mul(smoothstep(-0.10, -0.03, b.w));
     return mix(wetRough(mix(r, 0.35, band.mul(float(1).sub(b.x)))), 1.0, smoothstep(-0.03, -0.10, b.w));
   })();
-  if (opt.aoTex) mat.aoNode = texture(opt.aoTex, wuv(positionWorld)).r;                    // Cycles' sky visibility dims the ambient light only
+  if (opt.aoTex) mat.aoNode = opt.contact ? texture(opt.aoTex, wuv(positionWorld)).r.mul(float(1).sub(opt.contact(positionWorld).mul(0.6))) : texture(opt.aoTex, wuv(positionWorld)).r;   // Cycles' sky visibility dims the ambient light only; so does a pebble's foot
   const mesh = new THREE.Mesh(g, mat); mesh.receiveShadow = true; mesh.castShadow = true; scene.add(mesh);
   return { mesh, heightAt, shoreAt, heightTex, normalTex, maskTex, wuv, W, N };
 }

@@ -49,6 +49,7 @@ export function makePebbles(scene, pack, tex = {}) {
   for (let i = 0; i < n; i++) byVar[inst[13 * i + 10] | 0].push(i);
   const mat = new THREE.MeshStandardNodeMaterial({ metalness: 0 });
   const tint = varying(attribute('aTint', 'float'));
+  const foot = varying(attribute('aFoot', 'vec2'));                     // per pebble: the height of its lowest point, and 1 / its thickness
   // wet where the pond or the stream reaches them
   const pondWet = smoothstep(0.035, -0.01, positionWorld.y), wet = (tex.streamWet ? max(pondWet, tex.streamWet(positionWorld).y) : pondWet).mul(0.85);
   mat.colorNode = Fn(() => {
@@ -57,7 +58,8 @@ export function makePebbles(scene, pack, tex = {}) {
     const grain = tex.stone_dark ? mix(vec3(1.0), triplanar(tex.stone_dark.c, 6.0, positionGeometry, normalGeometry).rgb.mul(5.0), 0.45) : vec3(mx_noise_float(p.mul(60.0)).mul(0.08).add(1.0));
     const a = mix(vec3(0.17, 0.175, 0.185), vec3(0.46, 0.45, 0.42), smoothstep(0.05, 0.9, tint));
     const c = mix(a, vec3(0.46, 0.37, 0.27), smoothstep(0.86, 0.98, tint));
-    const cc = c.mul(grain).mul(mix(1.0, 0.5, wet)).toVar();
+    const up = p.y.sub(foot.x).mul(foot.y);                               // 0 at the pebble's lowest point, 1 at its top; the ground meets it about a third of the way up
+    const cc = c.mul(grain).mul(mix(1.0, 0.5, wet)).mul(mix(0.34, 1.0, smoothstep(0.12, 0.72, up))).toVar();
     if (tex.caustics) cc.mulAssign(tex.caustics(p));
     return withSnow(withWet(cc), normalWorld.y.add(0.25), smoothstep(0.03, 0.1, p.y).mul(tex.streamWet ? float(1).sub(smoothstep(0.25, 0.7, tex.streamWet(p).y)) : 1.0));
   })();
@@ -75,14 +77,17 @@ export function makePebbles(scene, pack, tex = {}) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
     g.setIndex(new THREE.BufferAttribute(idx, 1));
-    const tints = new Float32Array(list.length);
+    const tints = new Float32Array(list.length), feet = new Float32Array(list.length * 2), v3 = new THREE.Vector3();
     const mesh = new THREE.InstancedMesh(g, mat, list.length);
     list.forEach((i, k) => {
       const o = 13 * i;
       p.set(inst[o], inst[o + 1], inst[o + 2]); q.set(inst[o + 3], inst[o + 4], inst[o + 5], inst[o + 6]); s.set(inst[o + 7], inst[o + 8], inst[o + 9]);
       mesh.setMatrixAt(k, m4.compose(p, q, s)); tints[k] = inst[o + 11];
+      let lo = 1e9, hi = -1e9;                                             // this pebble's lowest and highest points as it lies
+      for (let j = 0; j < pos.length; j += 3) { const y = v3.set(pos[j], pos[j + 1], pos[j + 2]).applyMatrix4(m4).y; if (y < lo) lo = y; if (y > hi) hi = y; }
+      feet[2 * k] = lo; feet[2 * k + 1] = 1 / Math.max(hi - lo, 1e-4);
     });
-    g.setAttribute('aTint', new THREE.InstancedBufferAttribute(tints, 1));
+    g.setAttribute('aTint', new THREE.InstancedBufferAttribute(tints, 1)); g.setAttribute('aFoot', new THREE.InstancedBufferAttribute(feet, 2));
     mesh.instanceMatrix.needsUpdate = true; mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = false;
     group.add(mesh);
   });
